@@ -69,6 +69,7 @@ You run several coding agents in parallel. Commits land while you are not typing
 - **Copy a hash**: the *Copy* button copies the full hash, ready for `git cherry-pick` or a PR.
 - **Inspect a commit**: hover a row for the full hash, author, absolute date and subject.
 - **Narrow the history**: switch between *All branches* and *Current branch*, or type in the filter. While a filter is active, lane lines are hidden (they would lie about ancestry) and only each lane's colored dot remains.
+- **Several repositories**: when the open folder is not a git repository itself but contains some in subfolders, a *Repository* selector appears in the toolbar.
 - **Go further back**: *Load 500 more* at the bottom of the list.
 
 ## How it works
@@ -81,7 +82,7 @@ flowchart LR
   end
   S["Local service<br/><sub>Node · 127.0.0.1 · token</sub>"]
   G[("git<br/><sub>read-only</sub>")]
-  P -- "/log · /head" --> H --> S -- "execFile, no shell" --> G
+  P -- "/log · /head · /repos" --> H --> S -- "execFile, no shell" --> G
 ```
 
 The page runs in a sandboxed iframe with no network and no access to git. It goes through `host.serviceRequest` to a local Node service that OpenChamber starts (`contributes.service`, see `GUEST_SERVICES.md` in `@openchamber/sdk`). The service listens on `127.0.0.1`, requires the `OPENCHAMBER_SERVICE_TOKEN` token, and runs git through `execFile` (no shell) with `GIT_OPTIONAL_LOCKS=0`: read-only, no injection possible through the parameters.
@@ -95,8 +96,9 @@ The page runs in a sandboxed iframe with no network and no access to git. It goe
 | `GET /health` | | `{ ok: true }` |
 | `GET /log` | `dir` (absolute), `limit` (1–2000, default 500), `skip` (default 0), `scope` (`all` \| `current`) | `{ commits: [{ hash, parents, refs, author, timestamp, subject }], hasMore }` |
 | `GET /head` | `dir` | `{ branch, sha, dirty, changes, refs }` (`refs`: sha1 fingerprint of `git for-each-ref` and HEAD) |
+| `GET /repos` | `dir` (absolute) | `{ repos: [{ path, name }] }`: `dir` itself when it is inside a git work tree, else the repositories found in its subfolders (3 levels deep, at most 100) |
 
-Errors: `{ error, message }` with `400 bad-request` (non-absolute path), `422 no-directory` / `422 not-a-repo`, `500 no-git` / `git-failed`. A repository without commits returns an empty list.
+Errors: `{ error, message }` with `400 bad-request` (non-absolute path), `422 no-directory` / `422 not-a-repo` (`/log` and `/head` only), `500 no-git` / `git-failed`. A repository without commits returns an empty list.
 
 `/log` runs `git log --topo-order --date-order --decorate=full --all` (or `HEAD`). Both ordering options are passed; git applies the last one (`--date-order`), which also guarantees that a child always comes before its parents, the only condition the lane algorithm needs.
 
@@ -140,9 +142,11 @@ src/graph.ts                  lane algorithm
 src/log-format.ts             git log format and parsing (shared by service / tests)
 src/service-contract.ts       page size, limit, answer shapes and error codes shared by service and panel
 src/service.ts                local HTTP service
+src/repos.ts                  finds git repositories in subfolders
 src/panel/main.ts             panel orchestration: state, loading, rendering, polling
 src/panel/service-client.ts   /log and /head through host.serviceRequest, answers checked against the contract
 src/panel/problems.ts         service and host errors mapped to what the panel shows
+src/panel/repos.ts            which repository to show after discovery
 src/panel/filter.ts           text filter on subject and author
 src/panel/dates.ts            relative and absolute dates
 src/panel/graph-geometry.ts   row and lane sizes, lane colours, SVG paths, dot kind (no DOM)

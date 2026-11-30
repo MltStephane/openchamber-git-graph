@@ -9,7 +9,8 @@ import http from 'node:http';
 import path from 'node:path';
 
 import { LOG_FORMAT, parseLog } from './log-format.ts';
-import { LIMIT_MAX, PAGE_SIZE, type Failure, type FailureCode, type Head, type LogPage } from './service-contract.ts';
+import { scanRepos } from './repos.ts';
+import { LIMIT_MAX, PAGE_SIZE, type Failure, type FailureCode, type Head, type LogPage, type Repos } from './service-contract.ts';
 
 const port = Number(process.env.OPENCHAMBER_SERVICE_PORT);
 const token = process.env.OPENCHAMBER_SERVICE_TOKEN ?? '';
@@ -20,7 +21,7 @@ if (!port || !token) {
 
 const SKIP_MAX = 1_000_000;
 
-type Answer = LogPage | Head | Failure | { ok: true };
+type Answer = LogPage | Head | Repos | Failure | { ok: true };
 type GitFailure = { ok: false; failure: FailureCode; message: string; unknownRevision: boolean };
 type GitResult = { ok: true; stdout: string } | GitFailure;
 type Reply = { status: number; body: Answer };
@@ -64,14 +65,21 @@ const git = (directory: string, args: string[]): Promise<GitResult> => new Promi
   });
 });
 
-/** `dir` must be an absolute path to an existing folder inside a git work tree (or a bare repository). */
-const checkRepository = async (dir: string): Promise<Reply | null> => {
+/** `dir` must be an absolute path to an existing folder. */
+const checkDirectory = async (dir: string): Promise<Reply | null> => {
   if (!path.isAbsolute(dir) || dir.includes('\0')) return fail('bad-request', '`dir` must be an absolute path.');
   try {
     if (!(await stat(dir)).isDirectory()) return fail('no-directory', `${dir} is not a folder.`);
   } catch {
     return fail('no-directory', `${dir} does not exist.`);
   }
+  return null;
+};
+
+/** `dir` must be an existing folder inside a git work tree (or a bare repository). */
+const checkRepository = async (dir: string): Promise<Reply | null> => {
+  const problem = await checkDirectory(dir);
+  if (problem) return problem;
   const probe = await git(dir, ['rev-parse', '--git-dir']);
   return probe.ok ? null : fail(probe.failure, probe.message);
 };
@@ -124,9 +132,19 @@ const readHead = async (dir: string): Promise<Reply> => {
   };
 };
 
-const ROUTES: Record<string, (dir: string, params: URLSearchParams) => Promise<Reply>> = {
-  '/log': readLog,
-  '/head': readHead,
+/** The repositories to offer for `dir`: itself when it is inside one, else those found in its subfolders. */
+const readRepos = async (dir: string): Promise<Reply> => {
+  const inside = await git(dir, ['rev-parse', '--git-dir']);
+  if (inside.ok) return { status: 200, body: { repos: [{ path: dir, name: path.basename(dir) }] } };
+  if (inside.failure !== 'not-a-repo') return fail(inside.failure, inside.message);
+  return { status: 200, body: { repos: await scanRepos(dir) } };
+};
+
+type Route = { handle: (dir: string, params: URLSearchParams) => Promise<Reply>; check: (dir: string) => Promise<Reply | null> };
+const ROUTES: Record<string, Route> = {
+  '/log': { handle: readLog, check: checkRepository },
+  '/head': { handle: readHead, check: checkRepository },
+  '/repos': { handle: readRepos, check: checkDirectory },
 };
 
 const server = http.createServer((req, res) => {
@@ -145,8 +163,8 @@ const server = http.createServer((req, res) => {
     return;
   }
   const dir = url.searchParams.get('dir') ?? '';
-  void checkRepository(dir)
-    .then((problem) => problem ?? route(dir, url.searchParams))
+  void route.check(dir)
+    .then((problem) => problem ?? route.handle(dir, url.searchParams))
     .catch((error: unknown) => fail('git-failed', error instanceof Error ? error.message : String(error)))
     .then((reply) => json(res, reply));
 });

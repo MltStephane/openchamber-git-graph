@@ -1,0 +1,52 @@
+import { afterEach, describe, expect, test } from 'bun:test';
+import { mkdir, mkdtemp, rm } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import path from 'node:path';
+
+import { pickRepository } from '../src/panel/repos.ts';
+import { scanRepos } from '../src/repos.ts';
+
+const roots: string[] = [];
+const workspace = async (folders: string[]): Promise<string> => {
+  const root = await mkdtemp(path.join(tmpdir(), 'git-graph-'));
+  roots.push(root);
+  for (const folder of folders) await mkdir(path.join(root, folder), { recursive: true });
+  return root;
+};
+afterEach(async () => { await Promise.all(roots.splice(0).map((root) => rm(root, { recursive: true, force: true }))); });
+
+describe('scanRepos', () => {
+  test('finds every repository in subfolders, sorted by path', async () => {
+    const root = await workspace(['b/.git', 'a/.git', 'group/c/.git', 'plain']);
+    const repos = await scanRepos(root);
+    expect(repos.map((repo) => repo.name)).toEqual(['a', 'b', path.join('group', 'c')]);
+    expect(repos[0]?.path).toBe(path.join(root, 'a'));
+  });
+
+  test('does not descend into a repository, node_modules or hidden folders', async () => {
+    const root = await workspace(['a/.git', 'a/nested/.git', 'node_modules/x/.git', '.hidden/y/.git']);
+    expect((await scanRepos(root)).map((repo) => repo.name)).toEqual(['a']);
+  });
+
+  test('respects the depth limit', async () => {
+    const root = await workspace(['1/2/3/4/.git']);
+    expect(await scanRepos(root, 3)).toEqual([]);
+    expect((await scanRepos(root, 4)).length).toBe(1);
+  });
+
+  test('a folder that is a repository itself is the only result', async () => {
+    const root = await workspace(['.git', 'sub/.git']);
+    expect((await scanRepos(root)).map((repo) => repo.path)).toEqual([root]);
+  });
+
+  test('no repository gives an empty list', async () => {
+    expect(await scanRepos(await workspace(['x', 'y']))).toEqual([]);
+  });
+});
+
+describe('pickRepository', () => {
+  const repos = [{ path: '/w/a', name: 'a' }, { path: '/w/b', name: 'b' }];
+  test('keeps the previous repository when still listed', () => expect(pickRepository(repos, '/w/b')).toBe('/w/b'));
+  test('falls back to the first one', () => expect(pickRepository(repos, '/w/gone')).toBe('/w/a'));
+  test('null when empty', () => expect(pickRepository([], null)).toBeNull());
+});

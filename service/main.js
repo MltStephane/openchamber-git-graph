@@ -1,9 +1,9 @@
 // src/service.ts
 import { execFile } from "node:child_process";
 import { createHash } from "node:crypto";
-import { stat } from "node:fs/promises";
+import { stat as stat2 } from "node:fs/promises";
 import http from "node:http";
-import path from "node:path";
+import path2 from "node:path";
 
 // src/log-format.ts
 var FIELD = "\x1F";
@@ -50,6 +50,45 @@ var parseLog = (stdout) => stdout.split(RECORD).map((record) => record.replace(/
     subject: subject.join(FIELD)
   };
 });
+
+// src/repos.ts
+import { readdir, stat } from "node:fs/promises";
+import path from "node:path";
+var SCAN_DEPTH = 3;
+var REPOS_MAX = 100;
+var SKIPPED = new Set(["node_modules"]);
+var hasGit = async (dir) => {
+  try {
+    await stat(path.join(dir, ".git"));
+    return true;
+  } catch {
+    return false;
+  }
+};
+var scanRepos = async (root, depth = SCAN_DEPTH) => {
+  const found = [];
+  const visit = async (dir, level) => {
+    if (found.length >= REPOS_MAX)
+      return;
+    if (await hasGit(dir)) {
+      found.push({ path: dir, name: path.relative(root, dir) || path.basename(dir) });
+      return;
+    }
+    if (level >= depth)
+      return;
+    let entries;
+    try {
+      entries = await readdir(dir, { withFileTypes: true });
+    } catch {
+      return;
+    }
+    const folders = entries.filter((entry) => entry.isDirectory() && !entry.name.startsWith(".") && !SKIPPED.has(entry.name)).map((entry) => entry.name).sort();
+    for (const name of folders)
+      await visit(path.join(dir, name), level + 1);
+  };
+  await visit(root, 0);
+  return found;
+};
 
 // src/service-contract.ts
 var PAGE_SIZE = 500;
@@ -98,15 +137,21 @@ var git = (directory, args) => new Promise((resolve) => {
     resolve(error ? classifyGitFailure(error, stderr) : { ok: true, stdout });
   });
 });
-var checkRepository = async (dir) => {
-  if (!path.isAbsolute(dir) || dir.includes("\x00"))
+var checkDirectory = async (dir) => {
+  if (!path2.isAbsolute(dir) || dir.includes("\x00"))
     return fail("bad-request", "`dir` must be an absolute path.");
   try {
-    if (!(await stat(dir)).isDirectory())
+    if (!(await stat2(dir)).isDirectory())
       return fail("no-directory", `${dir} is not a folder.`);
   } catch {
     return fail("no-directory", `${dir} does not exist.`);
   }
+  return null;
+};
+var checkRepository = async (dir) => {
+  const problem = await checkDirectory(dir);
+  if (problem)
+    return problem;
   const probe = await git(dir, ["rev-parse", "--git-dir"]);
   return probe.ok ? null : fail(probe.failure, probe.message);
 };
@@ -160,9 +205,18 @@ var readHead = async (dir) => {
     }
   };
 };
+var readRepos = async (dir) => {
+  const inside = await git(dir, ["rev-parse", "--git-dir"]);
+  if (inside.ok)
+    return { status: 200, body: { repos: [{ path: dir, name: path2.basename(dir) }] } };
+  if (inside.failure !== "not-a-repo")
+    return fail(inside.failure, inside.message);
+  return { status: 200, body: { repos: await scanRepos(dir) } };
+};
 var ROUTES = {
-  "/log": readLog,
-  "/head": readHead
+  "/log": { handle: readLog, check: checkRepository },
+  "/head": { handle: readHead, check: checkRepository },
+  "/repos": { handle: readRepos, check: checkDirectory }
 };
 var server = http.createServer((req, res) => {
   if (req.headers.authorization !== `Bearer ${token}`) {
@@ -180,6 +234,6 @@ var server = http.createServer((req, res) => {
     return;
   }
   const dir = url.searchParams.get("dir") ?? "";
-  checkRepository(dir).then((problem) => problem ?? route(dir, url.searchParams)).catch((error) => fail("git-failed", error instanceof Error ? error.message : String(error))).then((reply) => json(res, reply));
+  route.check(dir).then((problem) => problem ?? route.handle(dir, url.searchParams)).catch((error) => fail("git-failed", error instanceof Error ? error.message : String(error))).then((reply) => json(res, reply));
 });
 server.listen(port, "127.0.0.1");

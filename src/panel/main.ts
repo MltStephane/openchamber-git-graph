@@ -1,14 +1,15 @@
 import { connectHost, HostRequestError } from '@openchamber/sdk';
-import { applyHostReady, mountBanner, mountButton, mountEmpty, mountSearchField, mountSpinner, mountTabs } from '@openchamber/sdk/ui';
+import { applyHostReady, mountBanner, mountButton, mountEmpty, mountSearchField, mountSelect, mountSpinner, mountTabs } from '@openchamber/sdk/ui';
 
 import { layoutGraph, type GraphLayout, type GraphRow } from '../graph.ts';
 import type { Commit } from '../log-format.ts';
-import { LIMIT_MAX, PAGE_SIZE, type Head, type Scope } from '../service-contract.ts';
+import { LIMIT_MAX, PAGE_SIZE, type Head, type Repo, type Scope } from '../service-contract.ts';
 import { absoluteDate, relativeDate } from './dates.ts';
 import { filterCommits, type FilterResult } from './filter.ts';
 import { dotKind, graphWidth, MAX_LANES } from './graph-geometry.ts';
 import { resolveLocale, setLocale, t } from './i18n.ts';
 import { toProblem, type Problem } from './problems.ts';
+import { pickRepository } from './repos.ts';
 import { createServiceClient } from './service-client.ts';
 import { headChange } from './watch.ts';
 import { drawDot, drawRowGraph, element, refBadge, STYLE } from './view.ts';
@@ -26,7 +27,11 @@ const service = createServiceClient(host);
 
 // ----- State -----
 
+/** The folder OpenChamber has open; `directory` is the repository read inside it (itself, or one of its subfolders). */
+let projectDir: string | null = null;
 let directory: string | null = null;
+/** Repositories found in `projectDir`; null until discovered (or when a retry asks again). */
+let repos: Repo[] | null = null;
 let locale = resolveLocale(undefined);
 let scope: Scope = 'all';
 let query = '';
@@ -54,6 +59,7 @@ const footer = element('div', 'footer');
 root.append(toolbar, notice, list, footer);
 
 const tabsRoot = toolbar.appendChild(element('div'));
+const repoRoot = toolbar.appendChild(element('div', 'repo'));
 const searchRoot = toolbar.appendChild(element('div', 'search'));
 const headInfo = toolbar.appendChild(element('div', 'headinfo'));
 
@@ -64,6 +70,18 @@ const tabs = mountTabs(tabsRoot, {
     if (next !== 'all' && next !== 'current') return;
     scope = next;
     tabs.update({ activeId: scope });
+    void load({ keepCount: false });
+  },
+});
+
+const repoSelect = mountSelect(repoRoot, {
+  value: null,
+  options: [],
+  onChange: (next) => {
+    if (next === directory) return;
+    directory = next;
+    resetHistory();
+    renderRepos();
     void load({ keepCount: false });
   },
 });
@@ -82,12 +100,12 @@ const search = mountSearchField(searchRoot, {
 /** Reload the first page; `keepCount` keeps as many commits as are already shown (up to LIMIT_MAX). */
 const load = async ({ keepCount }: { keepCount: boolean }) => {
   const current = ++generation;
-  if (!directory) {
+  if (!projectDir) {
     resetHistory(); problem = { kind: 'no-project' }; loading = false;
     render();
     return;
   }
-  const dir = directory;
+  const root = projectDir;
   const limit = keepCount ? Math.min(Math.max(PAGE_SIZE, commits.length), LIMIT_MAX) : PAGE_SIZE;
   loading = true;
   problem = null;
@@ -97,6 +115,21 @@ const load = async ({ keepCount }: { keepCount: boolean }) => {
     starting = (await host.serviceStatus().catch(() => null))?.status !== 'ready';
     if (current !== generation) return;
     if (starting) render();
+    if (repos === null) {
+      const found = await service.readRepos(root);
+      if (current !== generation) return;
+      repos = found.repos;
+      directory = pickRepository(repos, directory);
+      renderRepos();
+    }
+    if (!directory) {
+      resetHistory();
+      problem = { kind: 'not-a-repo', message: 'error.noRepoFound.message' };
+      loading = false; starting = false;
+      render();
+      return;
+    }
+    const dir = directory;
     // The header line is a bonus; the log reports the real problem.
     const [page, nextHead] = await Promise.all([service.readLog(dir, scope, limit, 0), service.readHead(dir).catch(() => null)]);
     if (current !== generation) return;
@@ -157,18 +190,18 @@ const renderNotice = () => {
     return;
   }
   if (!problem) {
-    if (!loading && commits.length === 0 && directory) {
+    if (!loading && commits.length === 0 && projectDir) {
       mountedNotice.push(mountEmpty(notice, { title: t('empty.noCommits.title'), body: t('empty.noCommits.body') }));
     }
     return;
   }
-  const retry = { label: t('common.retry'), onClick: () => { void load({ keepCount: false }); } };
+  const retry = { label: t('common.retry'), onClick: () => { repos = null; void load({ keepCount: false }); } };
   switch (problem.kind) {
     case 'no-project':
       mountedNotice.push(mountEmpty(notice, { title: t('empty.noProject.title'), body: t('empty.noProject.body') }));
       break;
     case 'not-a-repo':
-      mountedNotice.push(mountEmpty(notice, { title: t('error.notARepo.title'), body: `${directory ?? ''}\n${t(problem.message)}`, action: retry }));
+      mountedNotice.push(mountEmpty(notice, { title: t('error.notARepo.title'), body: `${projectDir ?? ''}\n${t(problem.message)}`, action: retry }));
       break;
     case 'no-service':
       mountedNotice.push(mountBanner(notice, {
@@ -277,8 +310,15 @@ const renderHistory = () => {
   renderFooter(filtered);
 };
 
+const renderRepos = () => {
+  const options = (repos ?? []).map((repo) => ({ id: repo.path, label: repo.name }));
+  repoRoot.hidden = options.length < 2;
+  repoSelect.update({ label: t('repo.label'), value: directory, options });
+};
+
 /** Toolbar controls are mounted once; only a locale change rewrites their texts. */
 const renderLabels = () => {
+  renderRepos();
   tabs.update({ items: [{ id: 'all', label: t('tabs.all') }, { id: 'current', label: t('tabs.current') }] });
   search.update({ placeholder: t('search.placeholder') });
 };
@@ -305,9 +345,12 @@ host.onReady((context) => {
 
 let directorySeen = false;
 host.onDirectory((next) => {
-  if (directorySeen && next === directory) return;
+  if (directorySeen && next === projectDir) return;
   directorySeen = true;
-  directory = next;
+  projectDir = next;
+  directory = null;
+  repos = null;
+  renderRepos();
   resetHistory();
   void load({ keepCount: false });
 });
