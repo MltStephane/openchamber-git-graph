@@ -52,7 +52,7 @@ var parseLog = (stdout) => stdout.split(RECORD).map((record) => record.replace(/
 });
 
 // src/repos.ts
-import { readdir, stat } from "node:fs/promises";
+import { readdir, realpath, stat } from "node:fs/promises";
 import path from "node:path";
 var SCAN_DEPTH = 3;
 var REPOS_MAX = 100;
@@ -65,11 +65,27 @@ var hasGit = async (dir) => {
     return false;
   }
 };
+var isFolder = async (dir, entry) => {
+  if (entry.isDirectory())
+    return true;
+  if (!entry.isSymbolicLink())
+    return false;
+  try {
+    return (await stat(path.join(dir, entry.name))).isDirectory();
+  } catch {
+    return false;
+  }
+};
 var scanRepos = async (root, depth = SCAN_DEPTH) => {
   const found = [];
+  const seen = new Set;
   const visit = async (dir, level) => {
     if (found.length >= REPOS_MAX)
       return;
+    const real = await realpath(dir).catch(() => dir);
+    if (seen.has(real))
+      return;
+    seen.add(real);
     if (await hasGit(dir)) {
       found.push({ path: dir, name: path.relative(root, dir) || path.basename(dir) });
       return;
@@ -82,7 +98,9 @@ var scanRepos = async (root, depth = SCAN_DEPTH) => {
     } catch {
       return;
     }
-    const folders = entries.filter((entry) => entry.isDirectory() && !entry.name.startsWith(".") && !SKIPPED.has(entry.name)).map((entry) => entry.name).sort();
+    const candidates = entries.filter((entry) => !entry.name.startsWith(".") && !SKIPPED.has(entry.name));
+    const kept = await Promise.all(candidates.map(async (entry) => await isFolder(dir, entry) ? entry.name : null));
+    const folders = kept.filter((name) => name !== null).sort();
     for (const name of folders)
       await visit(path.join(dir, name), level + 1);
   };

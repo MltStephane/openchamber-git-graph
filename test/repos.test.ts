@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, test } from 'bun:test';
-import { mkdir, mkdtemp, rm } from 'node:fs/promises';
+import { mkdir, mkdtemp, rm, symlink } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 
@@ -37,6 +37,16 @@ describe('scanRepos', () => {
   test('a folder that is a repository itself is the only result', async () => {
     const root = await workspace(['.git', 'sub/.git']);
     expect((await scanRepos(root)).map((repo) => repo.path)).toEqual([root]);
+  });
+
+  test('follows symlinks to repositories, and survives a symlink loop', async () => {
+    const outside = await workspace(['real/.git']);
+    const root = await workspace(['plain']);
+    await symlink(path.join(outside, 'real'), path.join(root, 'linked'));
+    await symlink(root, path.join(root, 'plain', 'loop'));
+    const repos = await scanRepos(root);
+    expect(repos.map((repo) => repo.name)).toEqual(['linked']);
+    expect(repos[0]?.path).toBe(path.join(root, 'linked'));
   });
 
   test('no repository gives an empty list', async () => {
