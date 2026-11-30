@@ -58,8 +58,8 @@ const list = element('div', 'list');
 const footer = element('div', 'footer');
 root.append(toolbar, notice, list, footer);
 
-const tabsRoot = toolbar.appendChild(element('div'));
 const repoRoot = toolbar.appendChild(element('div', 'repo'));
+const tabsRoot = toolbar.appendChild(element('div'));
 const searchRoot = toolbar.appendChild(element('div', 'search'));
 const headInfo = toolbar.appendChild(element('div', 'headinfo'));
 
@@ -313,7 +313,7 @@ const renderHistory = () => {
 const renderRepos = () => {
   const options = (repos ?? []).map((repo) => ({ id: repo.path, label: repo.name }));
   repoRoot.hidden = options.length < 2;
-  repoSelect.update({ label: t('repo.label'), value: directory, options });
+  repoSelect.update({ value: directory, options });
 };
 
 /** Toolbar controls are mounted once; only a locale change rewrites their texts. */

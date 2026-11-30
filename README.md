@@ -69,7 +69,7 @@ You run several coding agents in parallel. Commits land while you are not typing
 - **Copy a hash**: the *Copy* button copies the full hash, ready for `git cherry-pick` or a PR.
 - **Inspect a commit**: hover a row for the full hash, author, absolute date and subject.
 - **Narrow the history**: switch between *All branches* and *Current branch*, or type in the filter. While a filter is active, lane lines are hidden (they would lie about ancestry) and only each lane's colored dot remains.
-- **Several repositories**: when the open folder is not a git repository itself but contains some in subfolders, a *Repository* selector appears in the toolbar.
+- **Several repositories**: when the open folder is not a git repository itself but contains some in subfolders, a repository selector appears at the left of the toolbar.
 - **Go further back**: *Load 500 more* at the bottom of the list.
 
 ## How it works
