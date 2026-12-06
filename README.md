@@ -69,7 +69,7 @@ You run several coding agents in parallel. Commits land while you are not typing
 - **Copy a hash**: the *Copy* button copies the full hash, ready for `git cherry-pick` or a PR.
 - **Inspect a commit**: hover a row for the full hash, author, absolute date and subject.
 - **Narrow the history**: switch between *All branches* and *Current branch*, or type in the filter. While a filter is active, lane lines are hidden (they would lie about ancestry) and only each lane's colored dot remains.
-- **Several repositories**: when the open folder is not a git repository itself but contains some in subfolders, a repository selector appears at the left of the toolbar.
+- **Several repositories**: when the open folder contains git repositories in its subfolders, a repository selector appears at the left of the toolbar. If the folder is a repository itself, it comes first and is the one shown when the panel opens.
 - **Go further back**: *Load 500 more* at the bottom of the list.
 
 ## How it works
@@ -95,12 +95,12 @@ The page runs in a sandboxed iframe with no network and no access to git. It goe
 |---|---|---|
 | `GET /health` | | `{ ok: true }` |
 | `GET /log` | `dir` (absolute), `limit` (1–2000, default 500), `skip` (default 0), `scope` (`all` \| `current`) | `{ commits: [{ hash, parents, refs, author, timestamp, subject }], hasMore }` |
-| `GET /head` | `dir` | `{ branch, sha, dirty, changes, refs }` (`refs`: sha1 fingerprint of `git for-each-ref` and HEAD) |
-| `GET /repos` | `dir` (absolute) | `{ repos: [{ path, name }] }`: `dir` itself when it is inside a git work tree, else the repositories found in its subfolders (3 levels deep, at most 100) |
+| `GET /head` | `dir` | `{ branch, sha, dirty, changes, refs }` (`refs`: sha1 fingerprint of the branches, remote-tracking branches, tags and HEAD) |
+| `GET /repos` | `dir` (absolute) | `{ repos: [{ path, name }] }`: `dir` itself first when it is inside a git work tree, then the repositories found in its subfolders (3 levels deep, at most 100) |
 
 Errors: `{ error, message }` with `400 bad-request` (non-absolute path), `422 no-directory` / `422 not-a-repo` (`/log` and `/head` only), `500 no-git` / `git-failed`. A repository without commits returns an empty list.
 
-`/log` runs `git log --topo-order --date-order --decorate=full --all` (or `HEAD`). Both ordering options are passed; git applies the last one (`--date-order`), which also guarantees that a child always comes before its parents, the only condition the lane algorithm needs.
+`/log` runs `git log --topo-order --date-order --decorate=full --branches --remotes --tags HEAD` (or `HEAD` alone for the current branch). *All branches* leaves out what only other refs reach (stash, notes, `refs/backup/*`…); `HEAD` is named so a detached HEAD stays visible. Both ordering options are passed; git applies the last one (`--date-order`), which also guarantees that a child always comes before its parents, the only condition the lane algorithm needs.
 
 ### Lane algorithm
 
@@ -142,7 +142,7 @@ src/graph.ts                  lane algorithm
 src/log-format.ts             git log format and parsing (shared by service / tests)
 src/service-contract.ts       page size, limit, answer shapes and error codes shared by service and panel
 src/service.ts                local HTTP service
-src/repos.ts                  finds git repositories in subfolders
+src/repos.ts                  finds git repositories in subfolders, of a workspace or of a repository
 src/panel/main.ts             panel orchestration: state, loading, rendering, polling
 src/panel/service-client.ts   /log and /head through host.serviceRequest, answers checked against the contract
 src/panel/problems.ts         service and host errors mapped to what the panel shows

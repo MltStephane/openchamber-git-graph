@@ -1,6 +1,6 @@
 import { describe, expect, test } from 'bun:test';
 
-import { parseDecorations, parseLog } from '../src/log-format.ts';
+import { HISTORY_REF_PATTERNS, parseDecorations, parseLog, revisionArgs } from '../src/log-format.ts';
 
 describe('parseDecorations', () => {
   test('current branch first, remote HEAD dropped, tags recognised', () => {
@@ -33,5 +33,17 @@ describe('parseLog', () => {
       { hash: 'aaa', parents: ['bbb', 'ccc'], refs: [{ name: 'main', kind: 'local', current: true }], author: 'Ada', timestamp: 1700000000, subject: 'Merge branch x' },
       { hash: 'bbb', parents: [], refs: [], author: 'Bob', timestamp: 1690000000, subject: 'Initial commit' },
     ]);
+  });
+});
+
+describe('revisionArgs', () => {
+  test('all branches: branches, remote-tracking branches, tags and HEAD, never every ref', () => {
+    const args = revisionArgs('all');
+    expect(args).toEqual(['--branches', '--remotes', '--tags', 'HEAD']);
+    expect(args).not.toContain('--all');
+  });
+  test('current branch: HEAD alone', () => expect(revisionArgs('current')).toEqual(['HEAD']));
+  test('the refs watched for changes are the ones walked', () => {
+    expect(HISTORY_REF_PATTERNS).toEqual(['refs/heads', 'refs/remotes', 'refs/tags']);
   });
 });

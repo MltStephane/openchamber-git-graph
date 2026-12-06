@@ -9,6 +9,9 @@ import path2 from "node:path";
 var FIELD = "\x1F";
 var RECORD = "\x1E";
 var LOG_FORMAT = ["%H", "%P", "%D", "%an", "%at", "%s"].join("%x1f") + "%x1e";
+var HISTORY_REFS = ["--branches", "--remotes", "--tags"];
+var HISTORY_REF_PATTERNS = ["refs/heads", "refs/remotes", "refs/tags"];
+var revisionArgs = (scope) => scope === "all" ? [...HISTORY_REFS, "HEAD"] : ["HEAD"];
 var refFromFullName = (full) => {
   if (full.startsWith("refs/heads/"))
     return { name: full.slice("refs/heads/".length), kind: "local", current: false };
@@ -76,7 +79,7 @@ var isFolder = async (dir, entry) => {
     return false;
   }
 };
-var scanRepos = async (root, depth = SCAN_DEPTH) => {
+var scan = async (root, depth, rootIsListed) => {
   const found = [];
   const seen = new Set;
   const visit = async (dir, level) => {
@@ -86,7 +89,7 @@ var scanRepos = async (root, depth = SCAN_DEPTH) => {
     if (seen.has(real))
       return;
     seen.add(real);
-    if (await hasGit(dir)) {
+    if ((level > 0 || rootIsListed) && await hasGit(dir)) {
       found.push({ path: dir, name: path.relative(root, dir) || path.basename(dir) });
       return;
     }
@@ -107,6 +110,8 @@ var scanRepos = async (root, depth = SCAN_DEPTH) => {
   await visit(root, 0);
   return found;
 };
+var scanRepos = (root, depth = SCAN_DEPTH) => scan(root, depth, true);
+var scanNestedRepos = (root, depth = SCAN_DEPTH) => scan(root, depth, false);
 
 // src/service-contract.ts
 var PAGE_SIZE = 500;
@@ -190,8 +195,10 @@ var readLog = async (dir, params) => {
     `--max-count=${limit + 1}`,
     `--skip=${skip}`
   ];
-  args.push(...scope === "all" ? ["--all"] : ["HEAD"], "--");
-  const log = await git(dir, args);
+  const read = (revisions) => git(dir, [...args, ...revisions, "--"]);
+  let log = await read(revisionArgs(scope));
+  if (!log.ok && log.unknownRevision && scope === "all")
+    log = await read(HISTORY_REFS);
   if (!log.ok) {
     if (log.unknownRevision)
       return { status: 200, body: { commits: [], hasMore: false } };
@@ -206,7 +213,7 @@ var readHead = async (dir) => {
     git(dir, ["symbolic-ref", "--short", "-q", "HEAD"]),
     git(dir, ["rev-parse", "--verify", "-q", "HEAD"]),
     git(dir, ["status", "--porcelain=v1", "--untracked-files=normal"]),
-    git(dir, ["for-each-ref", "--format=%(objectname) %(refname)"])
+    git(dir, ["for-each-ref", "--format=%(objectname) %(refname)", ...HISTORY_REF_PATTERNS])
   ]);
   const changes = status.ok ? status.stdout.split(`
 `).filter(Boolean).length : 0;
@@ -226,7 +233,7 @@ var readHead = async (dir) => {
 var readRepos = async (dir) => {
   const inside = await git(dir, ["rev-parse", "--git-dir"]);
   if (inside.ok)
-    return { status: 200, body: { repos: [{ path: dir, name: path2.basename(dir) }] } };
+    return { status: 200, body: { repos: [{ path: dir, name: path2.basename(dir) }, ...await scanNestedRepos(dir)] } };
   if (inside.failure !== "not-a-repo")
     return fail(inside.failure, inside.message);
   return { status: 200, body: { repos: await scanRepos(dir) } };

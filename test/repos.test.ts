@@ -4,7 +4,7 @@ import { tmpdir } from 'node:os';
 import path from 'node:path';
 
 import { pickRepository } from '../src/panel/repos.ts';
-import { scanRepos } from '../src/repos.ts';
+import { scanNestedRepos, scanRepos } from '../src/repos.ts';
 
 const roots: string[] = [];
 const workspace = async (folders: string[]): Promise<string> => {
@@ -51,6 +51,25 @@ describe('scanRepos', () => {
 
   test('no repository gives an empty list', async () => {
     expect(await scanRepos(await workspace(['x', 'y']))).toEqual([]);
+  });
+});
+
+describe('scanNestedRepos', () => {
+  test('lists the repositories below a repository, without the repository itself', async () => {
+    const root = await workspace(['.git', 'packages/b/.git', 'a/.git', 'a/inner/.git', 'node_modules/x/.git']);
+    const repos = await scanNestedRepos(root);
+    expect(repos.map((repo) => repo.name)).toEqual(['a', path.join('packages', 'b')]);
+    expect(repos[0]?.path).toBe(path.join(root, 'a'));
+  });
+
+  test('a repository without nested ones gives an empty list', async () => {
+    expect(await scanNestedRepos(await workspace(['.git', 'src']))).toEqual([]);
+  });
+
+  test('a symlink back to the repository is not listed', async () => {
+    const root = await workspace(['.git', 'sub']);
+    await symlink(root, path.join(root, 'sub', 'self'));
+    expect(await scanNestedRepos(root)).toEqual([]);
   });
 });
 

@@ -5,6 +5,17 @@ export const RECORD = '\x1e';
 // hash, parents, decorations (full ref names), author, author date (unix seconds), subject
 export const LOG_FORMAT = ['%H', '%P', '%D', '%an', '%at', '%s'].join('%x1f') + '%x1e';
 
+/**
+ * What "All branches" walks: local and remote-tracking branches and tags. Internal refs (stash, notes,
+ * `refs/backup/*`, an agent's own refs…) are left out, they would draw lanes no badge explains.
+ */
+export const HISTORY_REFS = ['--branches', '--remotes', '--tags'];
+/** The same refs as `git for-each-ref` patterns. */
+export const HISTORY_REF_PATTERNS = ['refs/heads', 'refs/remotes', 'refs/tags'];
+
+/** Revisions `git log` starts from; HEAD is named so a detached HEAD stays in "All branches". */
+export const revisionArgs = (scope: 'all' | 'current'): string[] => scope === 'all' ? [...HISTORY_REFS, 'HEAD'] : ['HEAD'];
+
 export type RefKind = 'head' | 'local' | 'remote' | 'tag';
 export type Ref = { name: string; kind: RefKind; current: boolean };
 export type Commit = {

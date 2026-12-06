@@ -1,4 +1,5 @@
-// Finds the git repositories under a folder that is not itself inside one (a workspace of several projects).
+// Finds the git repositories under a folder: a workspace of several projects, or a repository that holds others
+// (submodules, linked worktrees, clones kept inside it).
 import type { Dirent } from 'node:fs';
 import { readdir, realpath, stat } from 'node:fs/promises';
 import path from 'node:path';
@@ -29,8 +30,8 @@ const isFolder = async (dir: string, entry: Dirent): Promise<boolean> => {
   }
 };
 
-/** Repositories below `root`, sorted by path. Follows symlinks, listing a target once. Stops descending at a repository; skips hidden folders and `node_modules`. */
-export const scanRepos = async (root: string, depth = SCAN_DEPTH): Promise<Repo[]> => {
+/** Follows symlinks, listing a target once. Stops descending at a repository; skips hidden folders and `node_modules`. */
+const scan = async (root: string, depth: number, rootIsListed: boolean): Promise<Repo[]> => {
   const found: Repo[] = [];
   const seen = new Set<string>();
   const visit = async (dir: string, level: number): Promise<void> => {
@@ -38,7 +39,7 @@ export const scanRepos = async (root: string, depth = SCAN_DEPTH): Promise<Repo[
     const real = await realpath(dir).catch(() => dir);
     if (seen.has(real)) return;
     seen.add(real);
-    if (await hasGit(dir)) {
+    if ((level > 0 || rootIsListed) && await hasGit(dir)) {
       found.push({ path: dir, name: path.relative(root, dir) || path.basename(dir) });
       return;
     }
@@ -57,3 +58,9 @@ export const scanRepos = async (root: string, depth = SCAN_DEPTH): Promise<Repo[
   await visit(root, 0);
   return found;
 };
+
+/** Repositories in `root` and below, sorted by path: `root` alone when it is one, since the scan stops at a repository. */
+export const scanRepos = (root: string, depth = SCAN_DEPTH): Promise<Repo[]> => scan(root, depth, true);
+
+/** Repositories strictly below `root`, sorted by path, for a `root` that is already shown as a repository itself. */
+export const scanNestedRepos = (root: string, depth = SCAN_DEPTH): Promise<Repo[]> => scan(root, depth, false);

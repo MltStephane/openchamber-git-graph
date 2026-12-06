@@ -100,6 +100,8 @@ const search = mountSearchField(searchRoot, {
 /** Reload the first page; `keepCount` keeps as many commits as are already shown (up to LIMIT_MAX). */
 const load = async ({ keepCount }: { keepCount: boolean }) => {
   const current = ++generation;
+  // A page still on its way belongs to the history this load replaces: its answer is dropped, so the button is free again.
+  loadingMore = false;
   if (!projectDir) {
     resetHistory(); problem = { kind: 'no-project' }; loading = false;
     render();

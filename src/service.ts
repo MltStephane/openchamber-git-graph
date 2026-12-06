@@ -8,8 +8,8 @@ import { stat } from 'node:fs/promises';
 import http from 'node:http';
 import path from 'node:path';
 
-import { LOG_FORMAT, parseLog } from './log-format.ts';
-import { scanRepos } from './repos.ts';
+import { HISTORY_REF_PATTERNS, HISTORY_REFS, LOG_FORMAT, parseLog, revisionArgs } from './log-format.ts';
+import { scanNestedRepos, scanRepos } from './repos.ts';
 import { LIMIT_MAX, PAGE_SIZE, type Failure, type FailureCode, type Head, type LogPage, type Repos } from './service-contract.ts';
 
 const port = Number(process.env.OPENCHAMBER_SERVICE_PORT);
@@ -97,8 +97,10 @@ const readLog = async (dir: string, params: URLSearchParams): Promise<Reply> => 
   // every child still comes before its parents, which is all the lane layout needs.
   const args = ['log', '--topo-order', '--date-order', '--decorate=full', `--format=${LOG_FORMAT}`,
     `--max-count=${limit + 1}`, `--skip=${skip}`];
-  args.push(...(scope === 'all' ? ['--all'] : ['HEAD']), '--');
-  const log = await git(dir, args);
+  const read = (revisions: string[]) => git(dir, [...args, ...revisions, '--']);
+  let log = await read(revisionArgs(scope));
+  // HEAD names no commit yet (a `git init` followed by a fetch): the fetched branches are still a history to show.
+  if (!log.ok && log.unknownRevision && scope === 'all') log = await read(HISTORY_REFS);
   if (!log.ok) {
     // A repository without commits has no HEAD yet: that is an empty history, not an error.
     if (log.unknownRevision) return { status: 200, body: { commits: [], hasMore: false } };
@@ -114,7 +116,7 @@ const readHead = async (dir: string): Promise<Reply> => {
     git(dir, ['symbolic-ref', '--short', '-q', 'HEAD']),
     git(dir, ['rev-parse', '--verify', '-q', 'HEAD']),
     git(dir, ['status', '--porcelain=v1', '--untracked-files=normal']),
-    git(dir, ['for-each-ref', '--format=%(objectname) %(refname)']),
+    git(dir, ['for-each-ref', '--format=%(objectname) %(refname)', ...HISTORY_REF_PATTERNS]),
   ]);
   const changes = status.ok ? status.stdout.split('\n').filter(Boolean).length : 0;
   const headSha = sha.ok ? sha.stdout.trim() || null : null;
@@ -132,10 +134,10 @@ const readHead = async (dir: string): Promise<Reply> => {
   };
 };
 
-/** The repositories to offer for `dir`: itself when it is inside one, else those found in its subfolders. */
+/** The repositories to offer for `dir`: itself first when it is inside one, then those found in its subfolders. */
 const readRepos = async (dir: string): Promise<Reply> => {
   const inside = await git(dir, ['rev-parse', '--git-dir']);
-  if (inside.ok) return { status: 200, body: { repos: [{ path: dir, name: path.basename(dir) }] } };
+  if (inside.ok) return { status: 200, body: { repos: [{ path: dir, name: path.basename(dir) }, ...await scanNestedRepos(dir)] } };
   if (inside.failure !== 'not-a-repo') return fail(inside.failure, inside.message);
   return { status: 200, body: { repos: await scanRepos(dir) } };
 };
