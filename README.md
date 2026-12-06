@@ -153,3 +153,7 @@ test/                         bun tests
 ```
 
 </details>
+
+## License
+
+[MIT](LICENSE)
