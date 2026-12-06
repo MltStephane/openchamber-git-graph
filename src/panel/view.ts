@@ -12,6 +12,8 @@ export const STYLE = `
   button { font: inherit; color: inherit; }
   .toolbar { flex: none; display: flex; flex-wrap: wrap; align-items: center; gap: 6px 8px; padding: 8px 8px 6px; }
   .toolbar .search { flex: 1 1 160px; min-width: 120px; }
+  .toolbar .repo { flex: 0 1 auto; min-width: 0; max-width: 200px; }
+  .toolbar .repo[hidden] { display: none; }
   .headinfo { display: flex; align-items: center; gap: 6px; color: var(--oc-muted); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
   .headinfo .branch { color: var(--oc-fg); font-weight: 600; }
   .headinfo .dirty { color: var(--oc-warning-text); }
