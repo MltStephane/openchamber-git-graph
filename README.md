@@ -158,6 +158,15 @@ test/                         bun tests
 
 </details>
 
+## More OpenChamber extensions
+
+| | |
+|---|---|
+| [**Context**](https://github.com/MltStephane/openchamber-context) | Claude Code's `/context` for the open session: what fills the context window and how close compaction is. |
+| [**Ploi**](https://github.com/MltStephane/openchamber-ploi) | Your Ploi servers and sites checked live, with insights per site and one-click fix sessions. |
+| [**Ports**](https://github.com/MltStephane/openchamber-ports) | Every server your agents started, with its port, its project and its session, stopped in one click. |
+| [**Token budget**](https://github.com/MltStephane/openchamber-token-budget) | How many tokens your Claude or Codex subscription quota really holds, in Work Status. |
+
 ## License
 
 [MIT](LICENSE)
