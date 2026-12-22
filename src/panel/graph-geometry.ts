@@ -1,5 +1,5 @@
 // Sizes, colours and SVG paths of the graph, with no DOM: `view.ts` only turns them into nodes.
-import type { Connector } from '../graph.ts';
+import type { Connector, GraphRow } from '../graph.ts';
 import type { Commit } from '../log-format.ts';
 
 /** Height of one commit row, in CSS px. The dot sits in its middle. */
@@ -27,7 +27,8 @@ export const laneX = (lane: number): number => LANE_WIDTH / 2 + 2 + lane * LANE_
 export const laneColor = (lane: number): string => LANE_COLORS[lane % LANE_COLORS.length] ?? 'var(--oc-muted)';
 export const graphWidth = (lanes: number): number => Math.min(Math.max(lanes, 1), MAX_LANES) * LANE_WIDTH + 4;
 
-export type DotKind = 'commit' | 'merge' | 'current';
+/** `sync` marks a row that stands for commits to push or to pull, not for a commit. */
+export type DotKind = 'commit' | 'merge' | 'current' | 'sync';
 
 /** The checked-out commit wins over a merge: its dot shows where HEAD is. */
 export const dotKind = (commit: Commit): DotKind =>
@@ -54,4 +55,22 @@ export const connectorPath = (connector: Connector): string => {
     case 'merge-in':
       return `M${from} 0 C${from} ${mid} ${to} 0 ${to} ${mid}`;
   }
+};
+
+/** Lanes that leave the bottom of a row, left to right: the ones to draw through a block unfolded under it. */
+export const lanesBelow = (row: GraphRow): number[] => {
+  const lanes = row.connectors.flatMap(({ type, fromLane, toLane }) => {
+    switch (type) {
+      case 'passing':
+      case 'commit-lane':
+      case 'bottom-stub':
+        return [fromLane];
+      case 'branch-out':
+        return [toLane];
+      case 'top-stub':
+      case 'merge-in':
+        return [];
+    }
+  });
+  return [...new Set(lanes)].filter((lane) => lane < MAX_LANES).sort((a, b) => a - b);
 };

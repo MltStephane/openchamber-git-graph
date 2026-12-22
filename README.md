@@ -34,7 +34,10 @@ You run several coding agents in parallel. Commits land while you are not typing
 | 🌳 **Lane graph** | Deterministic lanes, merges and octopus merges, one color per lane taken from the theme. |
 | 🏷️ **Ref badges** | `HEAD`, local and remote branches, tags, each with its own style. |
 | ⚡ **Hot reload** | Follows new commits, branches, checkouts and fetches with no click. Only what moved is read again. |
-| 🔍 **Filter & paginate** | Text filter on subject and author, *All branches* / *Current branch* tabs, pages of 500 commits. |
+| 📂 **Changed files** | Unfold a commit to see its files and line counts without leaving the graph; pick the parent of a merge. |
+| 💬 **Commit card** | Hover a commit for its full message, author, date, stats and refs, and its GitHub page once pushed. |
+| 🔀 **Outgoing & incoming** | `↑2 ↓1` in the status line and a row in the graph show what is to push and to pull. |
+| 🔍 **Filter & scope** | Text filter on subject and author; *All*, *Current* or *Selected* branches, remembered per repository. |
 | 🧭 **Status line** | Current branch (or detached HEAD) and the number of uncommitted changes. |
 | 🖱️ **One-click diff** | Click or <kbd>Enter</kbd> on a commit opens its diff in OpenChamber; *Copy* puts the full hash on the clipboard. |
 | 🌗 **Theme & language** | Follows OpenChamber's light/dark theme. English and French interface. |
@@ -67,10 +70,11 @@ You run several coding agents in parallel. Commits land while you are not typing
 
 - **Open a diff**: click a commit, or focus it and press <kbd>Enter</kbd>.
 - **Copy a hash**: the *Copy* button copies the full hash, ready for `git cherry-pick` or a PR.
-- **Inspect a commit**: hover a row for the full hash, author, absolute date and subject.
-- **Narrow the history**: switch between *All branches* and *Current branch*, or type in the filter. While a filter is active, lane lines are hidden (they would lie about ancestry) and only each lane's colored dot remains.
+- **Inspect a commit**: hover a row for its card, or focus it and press <kbd>→</kbd>. Hosts without popovers show a tooltip instead. *Open on GitHub* appears only when a github.com remote contains the commit.
+- **See the changed files**: the chevron at the end of a row unfolds them; clicking a file opens the commit's diff.
+- **Narrow the history**: switch between *All*, *Current* and *Selected* (tick up to 20 branches), or type in the filter. While a filter is active, lane lines are hidden (they would lie about ancestry) and only each lane's colored dot remains.
 - **Several repositories**: when the open folder contains git repositories in its subfolders, a repository selector appears at the left of the toolbar. If the folder is a repository itself, it comes first and is the one shown when the panel opens.
-- **Go further back**: *Load 500 more* at the bottom of the list.
+- **Go further back**: scroll; the next 500 commits load on their own. With a filter, or after a failure, *Load 500 more* does it.
 
 ## How it works
 
@@ -82,25 +86,27 @@ flowchart LR
   end
   S["Local service<br/><sub>Node · 127.0.0.1 · token</sub>"]
   G[("git<br/><sub>read-only</sub>")]
-  P -- "/log · /head · /repos" --> H --> S -- "execFile, no shell" --> G
+  P -- "/log · /head · /refs<br/>/commit · /repos" --> H --> S -- "execFile, no shell" --> G
 ```
 
 The page runs in a sandboxed iframe with no network and no access to git. It goes through `host.serviceRequest` to a local Node service that OpenChamber starts (`contributes.service`, see `GUEST_SERVICES.md` in `@openchamber/sdk`). The service listens on `127.0.0.1`, requires the `OPENCHAMBER_SERVICE_TOKEN` token, and runs git through `execFile` (no shell) with `GIT_OPTIONAL_LOCKS=0`: read-only, no injection possible through the parameters.
 
-**Hot reload.** The graph reloads when the project changes. While the panel is visible, `/head` is polled every 3 s; the log is read again only when the refs, HEAD or the current branch change, otherwise only the status line is updated. Polling pauses on error until you click *Retry*.
+**Hot reload.** The graph reloads when the project changes. While the panel is visible, `/head` is polled every 3 s; the log is read again only when the refs, HEAD, the current branch or its upstream change, otherwise only the status line is updated. Polling pauses on error until you click *Retry*.
 
 ### Service API
 
 | Route | Parameters | Response |
 |---|---|---|
 | `GET /health` | | `{ ok: true }` |
-| `GET /log` | `dir` (absolute), `limit` (1–2000, default 500), `skip` (default 0), `scope` (`all` \| `current`) | `{ commits: [{ hash, parents, refs, author, timestamp, subject }], hasMore }` |
-| `GET /head` | `dir` | `{ branch, sha, dirty, changes, refs }` (`refs`: sha1 fingerprint of the branches, remote-tracking branches, tags and HEAD) |
+| `GET /log` | `dir` (absolute), `limit` (1–2000, default 500), `skip` (default 0), `scope` (`all` \| `current` \| `selected`), `refs` (for `selected`: full branch names, one per line, at most 20; deleted ones are ignored) | `{ commits: [{ hash, parents, refs, author, timestamp, subject }], hasMore }` |
+| `GET /head` | `dir` | `{ branch, sha, dirty, changes, refs, upstream }` (`refs`: sha1 fingerprint of the branches, remote-tracking branches, tags and HEAD; `upstream`: `{ name, sha, ahead, behind }` or null) |
+| `GET /refs` | `dir` | `{ branches: [{ ref, name, kind, current }] }`: the current branch, then the most recent ones (at most 1000) |
+| `GET /commit` | `dir`, `hash` and optional `parent` (full hashes; first parent by default) | `{ hash, parents, parent, author, email, timestamp, message, files: [{ path, previousPath, status, insertions, deletions, binary }], totals, githubUrl }`: at most 300 files, `totals` covers them all |
 | `GET /repos` | `dir` (absolute) | `{ repos: [{ path, name }] }`: `dir` itself first when it is inside a git work tree, then the repositories found in its subfolders (3 levels deep, at most 100) |
 
-Errors: `{ error, message }` with `400 bad-request` (non-absolute path), `422 no-directory` / `422 not-a-repo` (`/log` and `/head` only), `500 no-git` / `git-failed`. A repository without commits returns an empty list.
+Errors: `{ error, message }` with `400 bad-request` (non-absolute path, unusable `refs`, `hash` or `parent`), `422 no-directory` / `422 not-a-repo` (all but `/repos`), `422 no-commit` (`/commit`), `500 no-git` / `git-failed`. A repository without commits returns an empty list.
 
-`/log` runs `git log --topo-order --date-order --decorate=full --branches --remotes --tags HEAD` (or `HEAD` alone for the current branch). *All branches* leaves out what only other refs reach (stash, notes, `refs/backup/*`…); `HEAD` is named so a detached HEAD stays visible. Both ordering options are passed; git applies the last one (`--date-order`), which also guarantees that a child always comes before its parents, the only condition the lane algorithm needs.
+`/log` runs `git log --topo-order --date-order --decorate=full --branches --remotes --tags HEAD` (or `HEAD` alone for the current branch, or the selected branches). *All branches* leaves out what only other refs reach (stash, notes, `refs/backup/*`…); `HEAD` is named so a detached HEAD stays visible. Both ordering options are passed; git applies the last one (`--date-order`), which also guarantees that a child always comes before its parents, the only condition the lane algorithm needs.
 
 ### Lane algorithm
 
@@ -121,7 +127,7 @@ npm test           # bun test
 npm run typecheck  # tsc --noEmit
 ```
 
-The tests cover lanes (linear, branch + merge, octopus, multiple roots, continuity over 200 random DAGs), log parsing, i18n, the hot-reload decision, the service client, error mapping, the filter, dates and graph geometry.
+The tests cover lanes (linear, branch + merge, octopus, multiple roots, continuity over 200 random DAGs), log parsing, i18n, the hot-reload decision, the service client, error mapping, the filter, dates, graph geometry, outgoing and incoming rows, branch selection, preferences and the card's payload. `test/service.test.ts` runs the real service against a temporary repository.
 
 Test the service by hand:
 
@@ -142,9 +148,27 @@ src/graph.ts                  lane algorithm
 src/log-format.ts             git log format and parsing (shared by service / tests)
 src/service-contract.ts       page size, limit, answer shapes and error codes shared by service and panel
 src/service.ts                local HTTP service
+src/branches.ts               branch list and the refs a request may name
+src/status-format.ts          git status parsing: changes, ahead and behind
+src/commit-format.ts          commit metadata and changed files parsing
+src/github.ts                 GitHub remotes and commit addresses, without credentials
 src/repos.ts                  finds git repositories in subfolders, of a workspace or of a repository
-src/panel/main.ts             panel orchestration: state, loading, rendering, polling
-src/panel/service-client.ts   /log and /head through host.serviceRequest, answers checked against the contract
+src/panel/main.ts             entry: the history, or the hover card in a popover
+src/panel/history.ts          panel orchestration: state, loading, rendering, polling
+src/panel/notice.ts           spinner, empty states and errors above the list
+src/panel/commit-row.ts       one row of the list, and what opens its card
+src/panel/commit-files.ts     changed files unfolded under a row
+src/panel/commit-card.ts      hover card
+src/panel/commit-card-payload.ts  what a row hands to its card, within the host's limit
+src/panel/commit-actions.ts   open a diff, copy a hash, open a link
+src/panel/sync-rows.ts        outgoing and incoming rows
+src/panel/branch-picker.ts    branches to tick
+src/panel/branch-selection.ts selection limits and deleted branches
+src/panel/preferences.ts      scope and branches remembered per repository
+src/panel/pages.ts            merging pages, how much a reload reads
+src/panel/list-position.ts    scroll and focus kept when the list is rebuilt
+src/panel/paths.ts            file name and folder of a path
+src/panel/service-client.ts   service routes through host.serviceRequest, answers checked against the contract
 src/panel/problems.ts         service and host errors mapped to what the panel shows
 src/panel/repos.ts            which repository to show after discovery
 src/panel/filter.ts           text filter on subject and author

@@ -1,7 +1,7 @@
 import { describe, expect, test } from 'bun:test';
 import { HostRequestError } from '@openchamber/sdk';
 
-import { toProblem } from '../src/panel/problems.ts';
+import { problemText, toProblem } from '../src/panel/problems.ts';
 import { ServiceError } from '../src/panel/service-client.ts';
 
 describe('toProblem: service errors', () => {
@@ -15,6 +15,10 @@ describe('toProblem: service errors', () => {
     expect(toProblem(new ServiceError('not-found', 'raw'))).toStrictEqual({ kind: 'error', title: 'error.service.title', message: 'error.notFound' });
     expect(toProblem(new ServiceError('bad-request', 'raw'))).toStrictEqual({ kind: 'error', title: 'error.service.title', message: 'error.badRequest' });
     expect(toProblem(new ServiceError('no-git', 'raw'))).toStrictEqual({ kind: 'error', title: 'error.service.title', message: 'error.noGit' });
+  });
+
+  test('a commit that is gone says so', () => {
+    expect(toProblem(new ServiceError('no-commit', 'raw'))).toStrictEqual({ kind: 'error', title: 'error.service.title', message: 'error.noCommit' });
   });
 
   test('codes whose raw message is the explanation keep it as detail', () => {
@@ -54,5 +58,15 @@ describe('toProblem: anything else', () => {
 
   test('a thrown value that is not an Error is stringified', () => {
     expect(toProblem('boom')).toStrictEqual({ kind: 'error', title: 'error.unexpected.title', message: 'error.unexpected.message', detail: 'boom' });
+  });
+});
+
+describe('problemText', () => {
+  test('every problem reads as one sentence', () => {
+    expect(problemText({ kind: 'no-project' })).toBe('No project open');
+    expect(problemText({ kind: 'no-service' })).toBe('Local service not allowed');
+    expect(problemText({ kind: 'not-a-repo', message: 'error.notARepo.message' })).toBe('This folder is not a git repository.');
+    expect(problemText({ kind: 'error', title: 'error.host.title', message: 'error.host.message', params: { code: 'DENIED' } }))
+      .toBe('Error DENIED: OpenChamber could not handle the request.');
   });
 });

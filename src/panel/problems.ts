@@ -1,6 +1,6 @@
 import { HostRequestError } from '@openchamber/sdk';
 
-import type { MessageKey, MessageParams } from './i18n.ts';
+import { t, type MessageKey, type MessageParams } from './i18n.ts';
 import { ServiceError } from './service-client.ts';
 
 /** Texts are kept as keys so a locale change repaints them; `detail` is the raw, untranslated cause. */
@@ -16,6 +16,7 @@ const SERVICE_MESSAGE = new Map<string, MessageKey>([
   ['not-found', 'error.notFound'],
   ['bad-request', 'error.badRequest'],
   ['no-git', 'error.noGit'],
+  ['no-commit', 'error.noCommit'],
 ]);
 /** Service codes whose raw message is the only real explanation, kept as detail. */
 const SERVICE_MESSAGE_WITH_DETAIL = new Map<string, MessageKey>([
@@ -40,4 +41,14 @@ export const toProblem = (error: unknown): Problem => {
     return { kind: 'error', title: 'error.host.title', message: 'error.host.message', params: { code: error.code }, detail: error.message };
   }
   return { kind: 'error', title: 'error.unexpected.title', message: 'error.unexpected.message', detail: error instanceof Error ? error.message : String(error) };
+};
+
+/** A problem in one sentence, for a toast or a line inside the list. */
+export const problemText = (problem: Problem): string => {
+  switch (problem.kind) {
+    case 'no-project': return t('empty.noProject.title');
+    case 'no-service': return t('error.noService.title');
+    case 'not-a-repo': return t(problem.message);
+    case 'error': return t('common.labelled', { label: t(problem.title, problem.params), value: t(problem.message) });
+  }
 };

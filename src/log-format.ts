@@ -28,7 +28,7 @@ export type Commit = {
   subject: string;
 };
 
-const refFromFullName = (full: string): Ref | null => {
+export const refFromFullName = (full: string): Ref | null => {
   if (full.startsWith('refs/heads/')) return { name: full.slice('refs/heads/'.length), kind: 'local', current: false };
   if (full.startsWith('refs/remotes/')) {
     const name = full.slice('refs/remotes/'.length);
