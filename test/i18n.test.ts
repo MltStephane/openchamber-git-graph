@@ -1,4 +1,5 @@
 import { afterEach, describe, expect, test } from 'bun:test';
+import { readFileSync } from 'node:fs';
 
 import { DICTIONARIES, resolveLocale, setLocale, t } from '../src/panel/i18n.ts';
 
@@ -10,6 +11,17 @@ afterEach(() => { setLocale('en'); });
 describe('dictionaries', () => {
   test('French has the same keys and forms as English', () => {
     expect(shape(DICTIONARIES.fr)).toEqual(shape(DICTIONARIES.en));
+  });
+});
+
+describe('used keys', () => {
+  test('every key is written somewhere in the panel', () => {
+    const sources = [...new Bun.Glob('*.ts').scanSync(`${import.meta.dir}/../src/panel`)]
+      .filter((file) => file !== 'i18n.ts')
+      .map((file) => readFileSync(`${import.meta.dir}/../src/panel/${file}`, 'utf8')).join('\n');
+    // File statuses are the only keys built at run time.
+    const unused = Object.keys(DICTIONARIES.en).filter((key) => !key.startsWith('files.status.') && !sources.includes(`'${key}'`));
+    expect(unused).toEqual([]);
   });
 });
 

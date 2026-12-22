@@ -1,7 +1,7 @@
 import { describe, expect, test } from 'bun:test';
 
 import type { Commit } from '../src/log-format.ts';
-import { connectorPath, dotKind, graphWidth, LANE_COLORS, laneColor, MAX_LANES } from '../src/panel/graph-geometry.ts';
+import { connectorPath, dotKind, graphWidth, LANE_COLORS, laneColor, lanesBelow, MAX_LANES } from '../src/panel/graph-geometry.ts';
 
 describe('connectorPath', () => {
   // Lane 0 is at x=9 and lane 1 at x=23; a row is 26 px high, its middle at 13.
@@ -60,5 +60,26 @@ describe('dotKind', () => {
   test('the checked-out commit is current, even when it is a merge', () => {
     expect(dotKind(commit(['p'], true))).toBe('current');
     expect(dotKind(commit(['p1', 'p2'], true))).toBe('current');
+  });
+});
+
+describe('lanesBelow', () => {
+  test('straight lanes, a tip and an opened merge parent go on; what ends in the dot does not', () => {
+    expect(lanesBelow({ lane: 1, connectors: [
+      { fromLane: 1, toLane: 1, type: 'commit-lane' },
+      { fromLane: 2, toLane: 1, type: 'merge-in' },
+      { fromLane: 1, toLane: 3, type: 'branch-out' },
+      { fromLane: 0, toLane: 0, type: 'passing' },
+    ] })).toEqual([0, 1, 3]);
+    expect(lanesBelow({ lane: 0, connectors: [{ fromLane: 0, toLane: 0, type: 'bottom-stub' }] })).toEqual([0]);
+    expect(lanesBelow({ lane: 0, connectors: [{ fromLane: 0, toLane: 0, type: 'top-stub' }] })).toEqual([]);
+  });
+
+  test('a lane shared by two connectors is drawn once, one past MAX_LANES not at all', () => {
+    expect(lanesBelow({ lane: 0, connectors: [
+      { fromLane: 0, toLane: 1, type: 'branch-out' },
+      { fromLane: 1, toLane: 1, type: 'passing' },
+      { fromLane: MAX_LANES, toLane: MAX_LANES, type: 'passing' },
+    ] })).toEqual([1]);
   });
 });

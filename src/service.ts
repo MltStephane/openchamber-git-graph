@@ -8,9 +8,16 @@ import { stat } from 'node:fs/promises';
 import http from 'node:http';
 import path from 'node:path';
 
+import { BRANCHES_FORMAT, parseBranches, parseSelectedRefs } from './branches.ts';
+import { COMMIT_FORMAT, isFullHash, parseCommitFiles, parseCommitMetadata } from './commit-format.ts';
+import { githubCommitUrl, parseGithubRemotes } from './github.ts';
 import { HISTORY_REF_PATTERNS, HISTORY_REFS, LOG_FORMAT, parseLog, revisionArgs } from './log-format.ts';
 import { scanNestedRepos, scanRepos } from './repos.ts';
-import { LIMIT_MAX, PAGE_SIZE, type Failure, type FailureCode, type Head, type LogPage, type Repos } from './service-contract.ts';
+import {
+  LIMIT_MAX, PAGE_SIZE, SELECTED_REFS_MAX, type Branches, type CommitDetails, type Failure, type FailureCode, type Head, type LogPage, type Repos,
+  type Scope, type Upstream,
+} from './service-contract.ts';
+import { findUpstreamSha, parseStatus } from './status-format.ts';
 
 const port = Number(process.env.OPENCHAMBER_SERVICE_PORT);
 const token = process.env.OPENCHAMBER_SERVICE_TOKEN ?? '';
@@ -21,7 +28,7 @@ if (!port || !token) {
 
 const SKIP_MAX = 1_000_000;
 
-type Answer = LogPage | Head | Repos | Failure | { ok: true };
+type Answer = LogPage | Head | Repos | Branches | CommitDetails | Failure | { ok: true };
 type GitFailure = { ok: false; failure: FailureCode; message: string; unknownRevision: boolean };
 type GitResult = { ok: true; stdout: string } | GitFailure;
 type Reply = { status: number; body: Answer };
@@ -32,6 +39,7 @@ const STATUS: Record<FailureCode, number> = {
   'bad-request': 400,
   'no-directory': 422,
   'not-a-repo': 422,
+  'no-commit': 422,
   'no-git': 500,
   'git-failed': 500,
 };
@@ -59,7 +67,8 @@ const git = (directory: string, args: string[]): Promise<GitResult> => new Promi
   execFile('git', ['-C', directory, '-c', 'core.quotepath=off', '-c', 'log.showSignature=false', ...args], {
     timeout: 20_000,
     maxBuffer: 32 * 1024 * 1024,
-    env: { ...process.env, GIT_OPTIONAL_LOCKS: '0', GIT_TERMINAL_PROMPT: '0', LC_ALL: 'C' },
+    // GIT_NO_LAZY_FETCH: in a partial clone, reading a commit's files must not download the missing ones.
+    env: { ...process.env, GIT_OPTIONAL_LOCKS: '0', GIT_TERMINAL_PROMPT: '0', GIT_NO_LAZY_FETCH: '1', LC_ALL: 'C' },
   }, (error, stdout, stderr) => {
     resolve(error ? classifyGitFailure(error, stderr) : { ok: true, stdout });
   });
@@ -89,16 +98,40 @@ const parseInteger = (value: string | null, fallback: number, max: number, min =
   return Number.isInteger(parsed) && parsed >= min ? Math.min(parsed, max) : fallback;
 };
 
+const parseScope = (value: string | null): Scope => value === 'current' || value === 'selected' ? value : 'all';
+
+/** The requested branches that still exist. */
+const existingRefs = async (dir: string, refs: string[]): Promise<{ ok: true; refs: string[] } | GitFailure> => {
+  if (refs.length === 0) return { ok: true, refs };
+  const listed = await git(dir, ['for-each-ref', '--format=%(refname)', ...refs]);
+  if (!listed.ok) return listed;
+  // A pattern also matches what is below it (`refs/heads/a` lists `refs/heads/a/b`): only exact names count.
+  const existing = new Set(listed.stdout.split('\n'));
+  return { ok: true, refs: refs.filter((ref) => existing.has(ref)) };
+};
+
 const readLog = async (dir: string, params: URLSearchParams): Promise<Reply> => {
   const limit = parseInteger(params.get('limit'), PAGE_SIZE, LIMIT_MAX, 1);
   const skip = parseInteger(params.get('skip'), 0, SKIP_MAX);
-  const scope = params.get('scope') === 'current' ? 'current' : 'all';
+  const scope = parseScope(params.get('scope'));
+  let revisions: string[];
+  if (scope === 'selected') {
+    const requested = parseSelectedRefs(params.get('refs') ?? '');
+    if (!requested) return fail('bad-request', `\`refs\` must list at most ${SELECTED_REFS_MAX} full branch names, one per line.`);
+    const existing = await existingRefs(dir, requested);
+    if (!existing.ok) return fail(existing.failure, existing.message);
+    // Without a revision `git log` would read HEAD: nothing selected is an empty history.
+    if (existing.refs.length === 0) return { status: 200, body: { commits: [], hasMore: false } };
+    revisions = existing.refs;
+  } else {
+    revisions = revisionArgs(scope);
+  }
   // --date-order comes after --topo-order and wins: commits stay in date order while
   // every child still comes before its parents, which is all the lane layout needs.
   const args = ['log', '--topo-order', '--date-order', '--decorate=full', `--format=${LOG_FORMAT}`,
     `--max-count=${limit + 1}`, `--skip=${skip}`];
-  const read = (revisions: string[]) => git(dir, [...args, ...revisions, '--']);
-  let log = await read(revisionArgs(scope));
+  const read = (from: string[]) => git(dir, [...args, ...from, '--']);
+  let log = await read(revisions);
   // HEAD names no commit yet (a `git init` followed by a fetch): the fetched branches are still a history to show.
   if (!log.ok && log.unknownRevision && scope === 'all') log = await read(HISTORY_REFS);
   if (!log.ok) {
@@ -115,10 +148,12 @@ const readHead = async (dir: string): Promise<Reply> => {
   const [branch, sha, status, refs] = await Promise.all([
     git(dir, ['symbolic-ref', '--short', '-q', 'HEAD']),
     git(dir, ['rev-parse', '--verify', '-q', 'HEAD']),
-    git(dir, ['status', '--porcelain=v1', '--untracked-files=normal']),
+    git(dir, ['status', '--porcelain=v2', '--branch', '--untracked-files=normal']),
     git(dir, ['for-each-ref', '--format=%(objectname) %(refname)', ...HISTORY_REF_PATTERNS]),
   ]);
-  const changes = status.ok ? status.stdout.split('\n').filter(Boolean).length : 0;
+  const { changes, tracking } = parseStatus(status.ok ? status.stdout : '');
+  const upstreamSha = tracking && refs.ok ? findUpstreamSha(refs.stdout, tracking.name) : null;
+  const upstream: Upstream | null = tracking && upstreamSha ? { ...tracking, sha: upstreamSha } : null;
   const headSha = sha.ok ? sha.stdout.trim() || null : null;
   // Fingerprint of the visible history: the panel reloads the log only when it changes.
   const fingerprint = createHash('sha1').update(refs.ok ? refs.stdout : '').update(headSha ?? '').digest('hex');
@@ -130,8 +165,46 @@ const readHead = async (dir: string): Promise<Reply> => {
       dirty: changes > 0,
       changes,
       refs: fingerprint,
+      upstream,
     },
   };
+};
+
+const readBranches = async (dir: string): Promise<Reply> => {
+  const listed = await git(dir, ['for-each-ref', '--sort=-committerdate', `--format=${BRANCHES_FORMAT}`, 'refs/heads', 'refs/remotes']);
+  return listed.ok ? { status: 200, body: { branches: parseBranches(listed.stdout) } } : fail(listed.failure, listed.message);
+};
+
+/** The commit's page on GitHub, only when a remote-tracking branch of a GitHub remote contains it. A bonus: any failure is null. */
+const readGithubUrl = async (dir: string, hash: string): Promise<string | null> => {
+  const remotes = await git(dir, ['remote', '-v']);
+  if (!remotes.ok) return null;
+  for (const github of parseGithubRemotes(remotes.stdout)) {
+    const containing = await git(dir, ['for-each-ref', '--count=1', '--format=%(refname)', '--contains', hash, `refs/remotes/${github.remote}/`]);
+    if (containing.ok && containing.stdout.trim() !== '') return githubCommitUrl(github, hash);
+  }
+  return null;
+};
+
+const readCommit = async (dir: string, params: URLSearchParams): Promise<Reply> => {
+  const hash = params.get('hash') ?? '';
+  const requestedParent = params.get('parent');
+  if (!isFullHash(hash)) return fail('bad-request', '`hash` must be a full commit hash.');
+  if (requestedParent !== null && !isFullHash(requestedParent)) return fail('bad-request', '`parent` must be a full commit hash.');
+  const shown = await git(dir, ['show', '--no-patch', `--format=${COMMIT_FORMAT}`, `${hash}^{commit}`, '--']);
+  if (!shown.ok) return shown.unknownRevision ? fail('no-commit', `No commit ${hash}.`) : fail(shown.failure, shown.message);
+  const metadata = parseCommitMetadata(shown.stdout);
+  if (requestedParent !== null && !metadata.parents.includes(requestedParent)) {
+    return fail('bad-request', '`parent` must be a parent of the commit.');
+  }
+  const parent = requestedParent ?? metadata.parents[0] ?? null;
+  const [changes, githubUrl] = await Promise.all([
+    git(dir, ['diff-tree', '-r', '-M', '--raw', '--numstat', '-z', '--no-ext-diff', '--no-textconv', '--no-commit-id',
+      ...(parent === null ? ['--root', metadata.hash] : [parent, metadata.hash]), '--']),
+    readGithubUrl(dir, metadata.hash),
+  ]);
+  if (!changes.ok) return fail(changes.failure, changes.message);
+  return { status: 200, body: { ...metadata, parent, ...parseCommitFiles(changes.stdout), githubUrl } };
 };
 
 /** The repositories to offer for `dir`: itself first when it is inside one, then those found in its subfolders. */
@@ -146,6 +219,8 @@ type Route = { handle: (dir: string, params: URLSearchParams) => Promise<Reply>;
 const ROUTES: Record<string, Route> = {
   '/log': { handle: readLog, check: checkRepository },
   '/head': { handle: readHead, check: checkRepository },
+  '/refs': { handle: readBranches, check: checkRepository },
+  '/commit': { handle: readCommit, check: checkRepository },
   '/repos': { handle: readRepos, check: checkDirectory },
 };
 
